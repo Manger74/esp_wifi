@@ -16,7 +16,7 @@ network adapter**. It is closer to a USB WiFi dongle than to a PPP modem:
   disconnecting and status. This is the job a WiFi driver plus
   wpa_supplicant would do on a PC.
 
-Compared to [esp_ppp](../esp_ppp), the host is a real member of the WiFi
+Compared to the previous esp_ppp variant, the host is a real member of the WiFi
 LAN with its own IP address. It can receive broadcasts and multicasts
 (mDNS, SSDP, ...) and accept incoming connections. It needs an
 Ethernet-capable IP stack instead of a PPP client.
