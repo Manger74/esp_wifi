@@ -1,6 +1,10 @@
-# esp_wifi
+# ESP Wifi
 
-ESP-IDF firmware that turns an ESP32 into a transparent **serial-to-WiFi
+This project turns a ESP32 into a very simple USB Wifi adapter. The main
+purpose of this is to be used with the FPGA Companion and to provide wireless
+network connectivity to it.
+
+This ESP-IDF firmware turns an ESP32 into a transparent **serial-to-WiFi
 network adapter**. It is closer to a USB WiFi dongle than to a PPP modem:
 
 - The host runs its own complete TCP/IP stack (lwIP, Linux, ...). The host
