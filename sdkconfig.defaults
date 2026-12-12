@@ -1,0 +1,13 @@
+CONFIG_IDF_TARGET="esp32"
+
+# More WiFi RX/TX buffers for better bulk throughput.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=64
+
+# Console/log output stays on UART0, which is by default also the bridge
+# UART. The bridge protocol is CRC protected so stray text is discarded by
+# the host, but silence the logs anyway so they don't waste bandwidth.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y

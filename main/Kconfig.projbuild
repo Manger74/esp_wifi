@@ -1,0 +1,63 @@
+menu "esp_wifi Bridge Configuration"
+
+    config BRIDGE_UART_PORT_NUM
+        int "UART port number"
+        default 0
+        range 0 2
+        help
+            UART peripheral used for the link to the host. UART0 is also
+            the console/flash port; logs are disabled in sdkconfig.defaults
+            so they don't disturb the link.
+
+    config BRIDGE_UART_TX_PIN
+        int "UART TXD pin"
+        default 1
+        range 0 48
+        help
+            GPIO used as UART TX, connect to the host's RX pin.
+
+    config BRIDGE_UART_RX_PIN
+        int "UART RXD pin"
+        default 3
+        range 0 48
+        help
+            GPIO used as UART RX, connect to the host's TX pin.
+
+    config BRIDGE_UART_BAUDRATE
+        int "UART baudrate"
+        default 921600
+        range 9600 5000000
+        help
+            Baudrate of the host link. This is the throughput bottleneck of
+            the bridge, use the highest rate both sides handle reliably.
+
+    config BRIDGE_UART_HW_FLOWCTRL
+        bool "Use RTS/CTS hardware flow control"
+        default n
+        help
+            Strongly recommended at high baudrates. Without it, the host
+            must be able to accept bursts of incoming frames at line rate.
+
+    config BRIDGE_UART_RTS_PIN
+        int "UART RTS pin"
+        depends on BRIDGE_UART_HW_FLOWCTRL
+        default 18
+        range 0 48
+
+    config BRIDGE_UART_CTS_PIN
+        int "UART CTS pin"
+        depends on BRIDGE_UART_HW_FLOWCTRL
+        default 19
+        range 0 48
+
+    config BRIDGE_LED_GPIO
+        int "Status LED GPIO (-1 to disable)"
+        default 10
+        range -1 48
+
+    config BRIDGE_LED_ACTIVE_LOW
+        bool "Status LED is active low"
+        default y
+        depends on BRIDGE_LED_GPIO >= 0
+
+endmenu
