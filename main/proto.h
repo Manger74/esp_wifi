@@ -65,6 +65,13 @@
  *   rsp: 8 * u32 LE: eth_to_wifi, wifi_to_eth, drop_to_wifi, drop_to_host,
  *        rx_crc_err, rx_slip_err, rx_uart_ovf, reserved */
 #define CMD_GET_STATS      0x07
+/* SET_BAUD: baud(4, LE), 9600..5000000. Changes the baudrate of the host
+ *   link. The response still goes out at the old rate, the new one applies
+ *   right after it. Unless a valid frame arrives at the new rate within
+ *   BAUD_CONFIRM_MS, the ESP falls back to its configured default rate. A
+ *   reset also restores the default. */
+#define CMD_SET_BAUD       0x08
+#define BAUD_CONFIRM_MS    3000
 
 #define CONNECT_FLAG_SAVE      0x01
 #define DISCONNECT_FLAG_FORGET 0x01

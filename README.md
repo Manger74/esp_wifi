@@ -53,6 +53,11 @@ side handles it. The ESP32 UART supports up to 5 Mbaud. If the UART can't
 keep up with WiFi RX, frames are dropped, like on any congested NIC, and
 TCP adapts.
 
+The host must also be able to take the data at line rate: there is no flow
+control, and frames are lost once the host side's buffers overflow. A host
+that drains the link more slowly, such as a USB-serial adapter polled once
+per USB frame, can lower the rate at runtime with `SET_BAUD`.
+
 ## Status LED
 
 | LED      | meaning                                |
@@ -116,6 +121,7 @@ UART is full. Responses and events are never dropped in favour of data.
 | 0x05 | DISCONNECT | flags(1)                                     | - |
 | 0x06 | SET_MAC    | mac(6)                                       | - |
 | 0x07 | GET_STATS  | -                                            | 8 x u32: eth_to_wifi, wifi_to_eth, drop_to_wifi, drop_to_host, rx_crc_err, rx_slip_err, rx_uart_ovf, reserved |
+| 0x08 | SET_BAUD   | baud(4), 9600..5000000                       | - |
 
 - **state**: 0 = idle, 1 = connecting, 2 = connected. bssid..ssid are only
   meaningful when connected. last_reason is the ESP-IDF `wifi_err_reason_t`
@@ -134,6 +140,12 @@ UART is full. Responses and events are never dropped in favour of data.
   are not.
 - **DISCONNECT** flags bit 0 also erases the stored credentials.
 - **SET_MAC** works only while idle, and the multicast bit must be clear.
+- **SET_BAUD** changes the link baudrate. The response is still sent at the
+  old rate, and the new rate applies right after it. The host then switches
+  too and confirms the new rate with any valid frame, e.g. `GET_INFO`. If
+  none arrives within 3 seconds, the ESP32 falls back to its configured
+  rate. A reset also restores that rate, so a host should check the link
+  now and then. Firmware before 0.2 answers `unknown command`.
 
 ### Events
 

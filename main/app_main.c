@@ -30,7 +30,7 @@
 
 static const char *TAG = "esp_wifi";
 
-#define FW_VERSION          "0.1"
+#define FW_VERSION          "0.2"
 
 #define UART_PORT           CONFIG_BRIDGE_UART_PORT_NUM
 #define UART_RX_BUF_SIZE    8192
@@ -52,7 +52,8 @@ static const char *TAG = "esp_wifi";
 
 #define LED_BLINK_PERIOD_US (250 * 1000)
 
-/* frame being sent to the host: buf[0] is the frame type */
+/* frame being sent to the host: buf[0] is the frame type. len 0 marks a
+ * baudrate change (u32 in buf) after everything queued before it is out */
 typedef struct {
     uint16_t len;
     uint8_t buf[];
@@ -80,6 +81,7 @@ static volatile uint8_t s_last_reason = 0;  /* last disconnect reason */
 static int           s_reconnect_ms = RECONNECT_MIN_MS;
 static esp_timer_handle_t s_reconnect_timer;
 static esp_timer_handle_t s_led_timer;
+static int64_t       s_baud_deadline;   /* fall back to default baud, 0 = no */
 
 /* ------------------------------------------------------------------------ */
 /* status LED: off = idle, blinking = connecting, on = connected             */
@@ -231,6 +233,15 @@ static void uart_tx_task(void *arg)
     for (;;) {
         txmsg_t *m;
         xQueueReceive(s_txq, &m, portMAX_DELAY);
+
+        if (m->len == 0) {
+            uint32_t baud;
+            memcpy(&baud, m->buf, sizeof(baud));
+            free(m);
+            uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(100));
+            uart_set_baudrate(UART_PORT, baud);
+            continue;
+        }
 
         uint16_t crc = crc16(0xffff, m->buf, m->len);
         uint8_t crc_be[2] = { crc >> 8, crc & 0xff };
@@ -603,6 +614,34 @@ static void cmd_get_stats(uint8_t tag)
     send_rsp(CMD_GET_STATS, tag, ST_OK, buf, sizeof(buf));
 }
 
+/* switches the baudrate once all messages queued so far have been sent */
+static void queue_baud(uint32_t baud)
+{
+    txmsg_t *m = malloc(sizeof(txmsg_t) + sizeof(baud));
+    if (!m) {
+        return;
+    }
+    m->len = 0;
+    memcpy(m->buf, &baud, sizeof(baud));
+    if (xQueueSend(s_txq, &m, pdMS_TO_TICKS(500)) != pdTRUE) {
+        free(m);
+    }
+}
+
+static void cmd_set_baud(uint8_t tag, const uint8_t *p, size_t len)
+{
+    uint32_t baud = len == 4 ? p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24 : 0;
+    if (baud < 9600 || baud > 5000000) {
+        send_rsp(CMD_SET_BAUD, tag, ST_ERR_INVALID, NULL, 0);
+        return;
+    }
+    send_rsp(CMD_SET_BAUD, tag, ST_OK, NULL, 0);
+    queue_baud(baud);
+    /* the host confirms the new rate with any valid frame */
+    s_baud_deadline = (baud == CONFIG_BRIDGE_UART_BAUDRATE) ? 0 :
+                      esp_timer_get_time() + BAUD_CONFIRM_MS * 1000LL;
+}
+
 static void handle_cmd(const uint8_t *p, size_t len)
 {
     if (len < 2) {
@@ -620,6 +659,7 @@ static void handle_cmd(const uint8_t *p, size_t len)
     case CMD_DISCONNECT: cmd_disconnect(tag, p, len);  break;
     case CMD_SET_MAC:    cmd_set_mac(tag, p, len);     break;
     case CMD_GET_STATS:  cmd_get_stats(tag);           break;
+    case CMD_SET_BAUD:   cmd_set_baud(tag, p, len);    break;
     default:
         send_rsp(cmd, tag, ST_ERR_UNKNOWN, NULL, 0);
         break;
@@ -645,6 +685,7 @@ static void rx_frame_done(void)
         s_stats.rx_crc_err++;
         return;
     }
+    s_baud_deadline = 0;   /* the host talks at the current rate */
 
     switch (s_rx_frame[0]) {
     case FT_ETH:
@@ -702,7 +743,11 @@ static void uart_rx_task(void *arg)
     uart_event_t ev;
 
     for (;;) {
-        if (xQueueReceive(s_uart_evq, &ev, portMAX_DELAY) != pdTRUE) {
+        if (s_baud_deadline && esp_timer_get_time() > s_baud_deadline) {
+            s_baud_deadline = 0;   /* new rate never confirmed */
+            queue_baud(CONFIG_BRIDGE_UART_BAUDRATE);
+        }
+        if (xQueueReceive(s_uart_evq, &ev, pdMS_TO_TICKS(250)) != pdTRUE) {
             continue;
         }
         switch (ev.type) {
