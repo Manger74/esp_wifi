@@ -72,6 +72,9 @@
  *   reset also restores the default. */
 #define CMD_SET_BAUD       0x08
 #define BAUD_CONFIRM_MS    3000
+/* SET_TX_POWER: power(1), 8..84 in units of 0.25 dBm. Limits the WiFi
+ *   transmit power until the next reset. Since firmware 0.3. */
+#define CMD_SET_TX_POWER   0x09
 
 #define CONNECT_FLAG_SAVE      0x01
 #define DISCONNECT_FLAG_FORGET 0x01

@@ -9,7 +9,7 @@ network adapter**. It is closer to a USB WiFi dongle than to a PPP modem:
 
 - The host runs its own complete TCP/IP stack (lwIP, Linux, ...). The host
   owns its IP address, does its own DHCP, ARP, DNS, IPv6 etc.
-- Raw Ethernet II frames go over the UART. The ESP32 passes them 1:1 to and
+- Raw Ethernet II frames go over the UART or USB. The ESP32 passes them 1:1 to and
   from its WiFi station interface. There is no IP stack, NAT or DHCP on the
   ESP32.
 - A small command channel on the same link handles scanning, connecting,
@@ -33,6 +33,23 @@ idf.py build
 idf.py -p /dev/ttyUSB0 flash
 ```
 
+### ESP32-C3 and ESP32-S3 with native USB
+
+Boards which connect the USB port directly to the chip, e.g. the ESP32-C3
+Super Mini or the LILYGO T-Dongle-S3, use the chip's USB serial/JTAG
+controller instead of a UART. They show up as a CDC-ACM device (303a:1001)
+and there is no baudrate limiting the throughput. This is the default for
+these targets. Build them in their own directory, so the `sdkconfig` of the
+ESP32 stays as it is:
+
+```
+idf.py -B build-c3 -D SDKCONFIG=build-c3/sdkconfig -D IDF_TARGET=esp32c3 build
+idf.py -B build-s3 -D SDKCONFIG=build-s3/sdkconfig -D IDF_TARGET=esp32s3 build
+```
+
+To flash, hold BOOT while plugging the board in, then e.g.
+`idf.py -B build-c3 -p /dev/ttyACM0 flash`.
+
 ## Configuration (menuconfig)
 
 | Option                       | Default  |                                    |
@@ -41,7 +58,9 @@ idf.py -p /dev/ttyUSB0 flash
 | TX / RX pin                  | 1 / 3    |                                    |
 | Baudrate                     | 921600   | this limits the throughput         |
 | RTS/CTS flow control         | off      | recommended at high baudrates      |
-| Status LED GPIO              | 10       | -1 disables, active low by default |
+| Status LED GPIO              | 10       | -1 disables, active low by default. ESP32-C3: 8, ESP32-S3: -1 |
+| Link to the host             | UART     | USB on ESP32-C3 and ESP32-S3       |
+| Maximum WiFi transmit power  | 80       | 0.25 dBm units. ESP32-C3: 34, as many Super Mini boards don't connect at full power |
 
 The default UART0 is also the boot ROM/console UART. Logging is disabled in
 `sdkconfig.defaults`. The boot ROM banner still appears at reset, but the
@@ -122,6 +141,7 @@ UART is full. Responses and events are never dropped in favour of data.
 | 0x06 | SET_MAC    | mac(6)                                       | - |
 | 0x07 | GET_STATS  | -                                            | 8 x u32: eth_to_wifi, wifi_to_eth, drop_to_wifi, drop_to_host, rx_crc_err, rx_slip_err, rx_uart_ovf, reserved |
 | 0x08 | SET_BAUD   | baud(4), 9600..5000000                       | - |
+| 0x09 | SET_TX_POWER | power(1), 8..84 (0.25 dBm units)           | - |
 
 - **state**: 0 = idle, 1 = connecting, 2 = connected. bssid..ssid are only
   meaningful when connected. last_reason is the ESP-IDF `wifi_err_reason_t`
@@ -145,7 +165,10 @@ UART is full. Responses and events are never dropped in favour of data.
   too and confirms the new rate with any valid frame, e.g. `GET_INFO`. If
   none arrives within 3 seconds, the ESP32 falls back to its configured
   rate. A reset also restores that rate, so a host should check the link
-  now and then. Firmware before 0.2 answers `unknown command`.
+  now and then. Firmware before 0.2 answers `unknown command`. On USB it is
+  accepted and has no effect.
+- **SET_TX_POWER** limits the WiFi transmit power until the next reset.
+  Firmware before 0.3 answers `unknown command`.
 
 ### Events
 

@@ -2,7 +2,8 @@
  * esp_wifi - transparent serial to WiFi bridge
  *
  * Turns an ESP32 into a "WiFi network adapter" for a host connected via
- * UART, comparable to a USB WiFi dongle: the host runs its own TCP/IP
+ * UART or, on chips with a USB serial/JTAG controller (ESP32-C3, ESP32-S3),
+ * directly via USB, comparable to a USB WiFi dongle: the host runs its own TCP/IP
  * stack (lwIP, Linux, ...) and exchanges raw Ethernet II frames with the
  * ESP32, which forwards them 1:1 to/from the WiFi station interface. The
  * ESP32 itself does no IP processing, NAT or DHCP. A small command channel
@@ -22,7 +23,11 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#if CONFIG_BRIDGE_TRANSPORT_USB
+#include "driver/usb_serial_jtag.h"
+#else
 #include "driver/uart.h"
+#endif
 #include "driver/gpio.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -30,15 +35,28 @@
 
 static const char *TAG = "esp_wifi";
 
-#define FW_VERSION          "0.2"
+#define FW_VERSION          "0.3"
 
+#if CONFIG_BRIDGE_TRANSPORT_USB
+/* The driver writes a frame into its ring buffer completely or not at all.
+ * There is no flow control towards the host's bulk OUT data: what doesn't fit
+ * into the RX buffer is lost and shows up as a CRC error. */
+#define USB_RX_BUF_SIZE     16384
+#define USB_TX_BUF_SIZE     16384
+/* give up on a frame if the host doesn't read, e.g. while it reboots */
+#define USB_TX_TIMEOUT_MS   500
+#else
 #define UART_PORT           CONFIG_BRIDGE_UART_PORT_NUM
 #define UART_RX_BUF_SIZE    8192
 #define UART_TX_BUF_SIZE    8192
+#endif
+
+/* how long a frame from the host waits for a free WiFi TX buffer */
+#define WIFI_TX_WAIT_MS     20
 
 /* Messages waiting to be sent to the host. The last TXQ_RESERVE slots are
  * kept free for control messages, so Ethernet traffic arriving faster than
- * the UART can carry it is dropped instead of blocking responses/events. */
+ * the link can carry it is dropped instead of blocking responses/events. */
 #define TXQ_LEN             32
 #define TXQ_RESERVE         4
 
@@ -71,7 +89,10 @@ static struct {
 } s_stats;
 
 static QueueHandle_t s_txq;
+#if !CONFIG_BRIDGE_TRANSPORT_USB
 static QueueHandle_t s_uart_evq;
+static int64_t       s_baud_deadline;   /* fall back to default baud, 0 = no */
+#endif
 
 static volatile int  s_state = STATE_IDLE;
 static volatile bool s_want_connected = false;  /* keep (re)connecting */
@@ -80,20 +101,20 @@ static uint8_t       s_scan_tag;
 static volatile uint8_t s_last_reason = 0;  /* last disconnect reason */
 static int           s_reconnect_ms = RECONNECT_MIN_MS;
 static esp_timer_handle_t s_reconnect_timer;
+#if CONFIG_BRIDGE_LED_GPIO >= 0
 static esp_timer_handle_t s_led_timer;
-static int64_t       s_baud_deadline;   /* fall back to default baud, 0 = no */
+#endif
 
 /* ------------------------------------------------------------------------ */
 /* status LED: off = idle, blinking = connecting, on = connected             */
 
+#if CONFIG_BRIDGE_LED_GPIO >= 0
 static void led_write(bool on)
 {
-#if CONFIG_BRIDGE_LED_GPIO >= 0
 #if CONFIG_BRIDGE_LED_ACTIVE_LOW
     gpio_set_level(CONFIG_BRIDGE_LED_GPIO, on ? 0 : 1);
 #else
     gpio_set_level(CONFIG_BRIDGE_LED_GPIO, on ? 1 : 0);
-#endif
 #endif
 }
 
@@ -103,6 +124,7 @@ static void led_timer_cb(void *arg)
     on = !on;
     led_write(on);
 }
+#endif
 
 static void led_update(void)
 {
@@ -147,13 +169,23 @@ static void set_state(int state)
 /* ------------------------------------------------------------------------ */
 /* host link: framing                                                        */
 
+static uint16_t s_crc_table[256];
+
+static void crc16_init(void)
+{
+    for (int i = 0; i < 256; i++) {
+        uint16_t crc = i << 8;
+        for (int b = 0; b < 8; b++) {
+            crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : (crc << 1);
+        }
+        s_crc_table[i] = crc;
+    }
+}
+
 static uint16_t crc16(uint16_t crc, const uint8_t *p, size_t len)
 {
     while (len--) {
-        crc ^= (uint16_t)(*p++) << 8;
-        for (int i = 0; i < 8; i++) {
-            crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : (crc << 1);
-        }
+        crc = (crc << 8) ^ s_crc_table[(crc >> 8) ^ *p++];
     }
     return crc;
 }
@@ -225,7 +257,7 @@ static void send_evt(uint8_t evt, const void *data, size_t len)
     host_send(FT_EVT, &evt, 1, data, len, false);
 }
 
-static void uart_tx_task(void *arg)
+static void link_tx_task(void *arg)
 {
     /* worst case every byte escaped, plus CRC and two END markers */
     static uint8_t enc[2 * (1 + PROTO_PAYLOAD_MAX + 2) + 2];
@@ -234,6 +266,7 @@ static void uart_tx_task(void *arg)
         txmsg_t *m;
         xQueueReceive(s_txq, &m, portMAX_DELAY);
 
+#if !CONFIG_BRIDGE_TRANSPORT_USB
         if (m->len == 0) {
             uint32_t baud;
             memcpy(&baud, m->buf, sizeof(baud));
@@ -242,6 +275,7 @@ static void uart_tx_task(void *arg)
             uart_set_baudrate(UART_PORT, baud);
             continue;
         }
+#endif
 
         uint16_t crc = crc16(0xffff, m->buf, m->len);
         uint8_t crc_be[2] = { crc >> 8, crc & 0xff };
@@ -253,7 +287,13 @@ static void uart_tx_task(void *arg)
         enc[n++] = SLIP_END;
         free(m);
 
+#if CONFIG_BRIDGE_TRANSPORT_USB
+        if (usb_serial_jtag_write_bytes(enc, n, pdMS_TO_TICKS(USB_TX_TIMEOUT_MS)) <= 0) {
+            s_stats.drop_to_host++;
+        }
+#else
         uart_write_bytes(UART_PORT, enc, n);
+#endif
     }
 }
 
@@ -283,13 +323,15 @@ static void eth_to_wifi(uint8_t *frame, size_t len)
 
     /* esp_wifi_internal_tx() copies the frame, so it can be passed straight
      * from the receive buffer. Retry briefly if the driver is out of buffers. */
-    for (int retry = 0; retry < 5; retry++) {
+    TickType_t start = xTaskGetTickCount();
+    for (;;) {
         int err = esp_wifi_internal_tx(WIFI_IF_STA, frame, len);
         if (err == ESP_OK) {
             s_stats.eth_to_wifi++;
             return;
         }
-        if (err != ESP_ERR_NO_MEM) {
+        if (err != ESP_ERR_NO_MEM ||
+            xTaskGetTickCount() - start >= pdMS_TO_TICKS(WIFI_TX_WAIT_MS)) {
             break;
         }
         vTaskDelay(1);
@@ -614,6 +656,7 @@ static void cmd_get_stats(uint8_t tag)
     send_rsp(CMD_GET_STATS, tag, ST_OK, buf, sizeof(buf));
 }
 
+#if !CONFIG_BRIDGE_TRANSPORT_USB
 /* switches the baudrate once all messages queued so far have been sent */
 static void queue_baud(uint32_t baud)
 {
@@ -627,6 +670,7 @@ static void queue_baud(uint32_t baud)
         free(m);
     }
 }
+#endif
 
 static void cmd_set_baud(uint8_t tag, const uint8_t *p, size_t len)
 {
@@ -636,10 +680,23 @@ static void cmd_set_baud(uint8_t tag, const uint8_t *p, size_t len)
         return;
     }
     send_rsp(CMD_SET_BAUD, tag, ST_OK, NULL, 0);
+#if !CONFIG_BRIDGE_TRANSPORT_USB   /* USB has no baudrate */
     queue_baud(baud);
     /* the host confirms the new rate with any valid frame */
     s_baud_deadline = (baud == CONFIG_BRIDGE_UART_BAUDRATE) ? 0 :
                       esp_timer_get_time() + BAUD_CONFIRM_MS * 1000LL;
+#endif
+}
+
+static void cmd_set_tx_power(uint8_t tag, const uint8_t *p, size_t len)
+{
+    /* the driver takes 8 .. 84, in units of 0.25 dBm */
+    if (len != 1 || p[0] < 8 || p[0] > 84) {
+        send_rsp(CMD_SET_TX_POWER, tag, ST_ERR_INVALID, NULL, 0);
+        return;
+    }
+    esp_err_t err = esp_wifi_set_max_tx_power((int8_t)p[0]);
+    send_rsp(CMD_SET_TX_POWER, tag, err == ESP_OK ? ST_OK : ST_ERR_FAIL, NULL, 0);
 }
 
 static void handle_cmd(const uint8_t *p, size_t len)
@@ -660,6 +717,7 @@ static void handle_cmd(const uint8_t *p, size_t len)
     case CMD_SET_MAC:    cmd_set_mac(tag, p, len);     break;
     case CMD_GET_STATS:  cmd_get_stats(tag);           break;
     case CMD_SET_BAUD:   cmd_set_baud(tag, p, len);    break;
+    case CMD_SET_TX_POWER: cmd_set_tx_power(tag, p, len); break;
     default:
         send_rsp(cmd, tag, ST_ERR_UNKNOWN, NULL, 0);
         break;
@@ -685,7 +743,9 @@ static void rx_frame_done(void)
         s_stats.rx_crc_err++;
         return;
     }
+#if !CONFIG_BRIDGE_TRANSPORT_USB
     s_baud_deadline = 0;   /* the host talks at the current rate */
+#endif
 
     switch (s_rx_frame[0]) {
     case FT_ETH:
@@ -737,7 +797,32 @@ static void slip_rx_byte(uint8_t c)
     s_rx_frame[s_rx_len++] = c;
 }
 
-static void uart_rx_task(void *arg)
+#if CONFIG_BRIDGE_TRANSPORT_USB
+
+static void link_rx_task(void *arg)
+{
+    static uint8_t buf[2048];
+
+    for (;;) {
+        int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), portMAX_DELAY);
+        for (int i = 0; i < n; i++) {
+            slip_rx_byte(buf[i]);
+        }
+    }
+}
+
+static void link_init(void)
+{
+    usb_serial_jtag_driver_config_t cfg = {
+        .rx_buffer_size = USB_RX_BUF_SIZE,
+        .tx_buffer_size = USB_TX_BUF_SIZE,
+    };
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
+}
+
+#else /* UART */
+
+static void link_rx_task(void *arg)
 {
     static uint8_t buf[512];
     uart_event_t ev;
@@ -773,7 +858,7 @@ static void uart_rx_task(void *arg)
     }
 }
 
-static void uart_init(void)
+static void link_init(void)
 {
     uart_config_t cfg = {
         .baud_rate = CONFIG_BRIDGE_UART_BAUDRATE,
@@ -800,11 +885,14 @@ static void uart_init(void)
 #endif
 }
 
+#endif /* transport */
+
 /* ------------------------------------------------------------------------ */
 
 void app_main(void)
 {
     led_init();
+    crc16_init();
 
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -822,8 +910,8 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_timer_create(&rc_args, &s_reconnect_timer));
 
     s_txq = xQueueCreate(TXQ_LEN, sizeof(txmsg_t *));
-    uart_init();
-    xTaskCreate(uart_tx_task, "uart_tx", 3072, NULL, 15, NULL);
+    link_init();
+    xTaskCreate(link_tx_task, "link_tx", 3072, NULL, 15, NULL);
 
     /* WiFi station without any esp_netif/lwIP attached: all frames go
      * through wifi_rx_cb() and esp_wifi_internal_tx() */
@@ -844,9 +932,10 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     /* no power save: lowest latency and reliable broadcast reception */
     esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_wifi_set_max_tx_power(CONFIG_BRIDGE_WIFI_TX_POWER);
 
     /* start accepting host commands only once WiFi is up */
-    xTaskCreate(uart_rx_task, "uart_rx", 4096, NULL, 14, NULL);
+    xTaskCreate(link_rx_task, "link_rx", 4096, NULL, 14, NULL);
 
     uint8_t boot[7];
     boot[0] = PROTO_VERSION;

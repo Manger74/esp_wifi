@@ -1,7 +1,35 @@
 menu "esp_wifi Bridge Configuration"
 
+    choice BRIDGE_TRANSPORT
+        prompt "Link to the host"
+        default BRIDGE_TRANSPORT_USB if SOC_USB_SERIAL_JTAG_SUPPORTED
+        default BRIDGE_TRANSPORT_UART
+
+        config BRIDGE_TRANSPORT_UART
+            bool "UART"
+
+        config BRIDGE_TRANSPORT_USB
+            bool "Built-in USB serial/JTAG controller"
+            depends on SOC_USB_SERIAL_JTAG_SUPPORTED
+            help
+                The chip is connected to USB directly (e.g. ESP32-C3 Super
+                Mini, LILYGO T-Dongle-S3) and shows up as a CDC-ACM serial
+                device. There is no baudrate limiting the throughput.
+    endchoice
+
+    config BRIDGE_WIFI_TX_POWER
+        int "Maximum WiFi transmit power (0.25 dBm units)"
+        default 34 if IDF_TARGET_ESP32C3
+        default 80
+        range 8 84
+        help
+            The antenna of many ESP32-C3 Super Mini boards is badly matched.
+            They often fail to connect at full power but work at 8.5 dBm (34).
+            The host can change this at runtime (SET_TX_POWER).
+
     config BRIDGE_UART_PORT_NUM
         int "UART port number"
+        depends on BRIDGE_TRANSPORT_UART
         default 0
         range 0 2
         help
@@ -11,6 +39,7 @@ menu "esp_wifi Bridge Configuration"
 
     config BRIDGE_UART_TX_PIN
         int "UART TXD pin"
+        depends on BRIDGE_TRANSPORT_UART
         default 1
         range 0 48
         help
@@ -18,6 +47,7 @@ menu "esp_wifi Bridge Configuration"
 
     config BRIDGE_UART_RX_PIN
         int "UART RXD pin"
+        depends on BRIDGE_TRANSPORT_UART
         default 3
         range 0 48
         help
@@ -25,6 +55,7 @@ menu "esp_wifi Bridge Configuration"
 
     config BRIDGE_UART_BAUDRATE
         int "UART baudrate"
+        depends on BRIDGE_TRANSPORT_UART
         default 921600
         range 9600 5000000
         help
@@ -33,6 +64,7 @@ menu "esp_wifi Bridge Configuration"
 
     config BRIDGE_UART_HW_FLOWCTRL
         bool "Use RTS/CTS hardware flow control"
+        depends on BRIDGE_TRANSPORT_UART
         default n
         help
             Strongly recommended at high baudrates. Without it, the host
@@ -52,6 +84,8 @@ menu "esp_wifi Bridge Configuration"
 
     config BRIDGE_LED_GPIO
         int "Status LED GPIO (-1 to disable)"
+        default 8 if IDF_TARGET_ESP32C3
+        default -1 if IDF_TARGET_ESP32S3
         default 10
         range -1 48
 
