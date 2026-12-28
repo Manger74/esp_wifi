@@ -47,6 +47,10 @@ idf.py -B build-c3 -D SDKCONFIG=build-c3/sdkconfig -D IDF_TARGET=esp32c3 build
 idf.py -B build-s3 -D SDKCONFIG=build-s3/sdkconfig -D IDF_TARGET=esp32s3 build
 ```
 
+The FPGA Companion supports this device as it is, no changes are needed
+there. On RP2040 and RP2350 its USB host moves one 64 byte packet per
+millisecond, so the throughput is limited to 64 KB/s in each direction.
+
 To flash, hold BOOT while plugging the board in, then e.g.
 `idf.py -B build-c3 -p /dev/ttyACM0 flash`.
 
@@ -61,6 +65,7 @@ To flash, hold BOOT while plugging the board in, then e.g.
 | Status LED GPIO              | 10       | -1 disables, active low by default. ESP32-C3: 8, ESP32-S3: -1 |
 | Link to the host             | UART     | USB on ESP32-C3 and ESP32-S3       |
 | Maximum WiFi transmit power  | 80       | 0.25 dBm units. ESP32-C3: 34, as many Super Mini boards don't connect at full power |
+| Try other transmit powers    | off      | on ESP32-C3: after every two failed attempts switch between the power above, 13 and 17 dBm. Stops once the host uses `SET_TX_POWER` |
 
 The default UART0 is also the boot ROM/console UART. Logging is disabled in
 `sdkconfig.defaults`. The boot ROM banner still appears at reset, but the
@@ -174,7 +179,7 @@ UART is full. Responses and events are never dropped in favour of data.
 
 | evt  | name      | data                                   |
 |------|-----------|----------------------------------------|
-| 0x01 | BOOT      | proto_ver(1) mac(6), sent after every reset |
+| 0x01 | BOOT      | proto_ver(1) mac(6), sent after every reset. Since firmware 0.4 repeated every 2s until the first valid frame arrives from the host |
 | 0x02 | LINK_UP   | bssid(6) channel(1) ssid_len(1) ssid   |
 | 0x03 | LINK_DOWN | reason(1), ESP-IDF `wifi_err_reason_t` |
 

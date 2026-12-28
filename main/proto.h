@@ -87,7 +87,8 @@
 #define ST_ERR_UNKNOWN     0x04  /* unknown command */
 
 /* ---- events (FT_EVT) ---- */
-/* BOOT: proto_version(1) mac(6). Sent once after (re)start. */
+/* BOOT: proto_version(1) mac(6). Sent after (re)start, since firmware 0.4
+ *   every 2s until the first valid frame arrives from the host. */
 #define EVT_BOOT           0x01
 /* LINK_UP: bssid(6) channel(1) ssid_len(1) ssid */
 #define EVT_LINK_UP        0x02

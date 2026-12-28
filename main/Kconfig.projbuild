@@ -27,6 +27,15 @@ menu "esp_wifi Bridge Configuration"
             They often fail to connect at full power but work at 8.5 dBm (34).
             The host can change this at runtime (SET_TX_POWER).
 
+    config BRIDGE_WIFI_TX_POWER_AUTO
+        bool "Try other transmit powers if connecting fails"
+        default y if IDF_TARGET_ESP32C3
+        default n
+        help
+            Switch between the power set above, 13 and 17 dBm after every
+            two failed connection attempts and keep the one that works. This
+            stops once the host sets a power itself (SET_TX_POWER).
+
     config BRIDGE_UART_PORT_NUM
         int "UART port number"
         depends on BRIDGE_TRANSPORT_UART

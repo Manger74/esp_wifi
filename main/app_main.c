@@ -35,7 +35,7 @@
 
 static const char *TAG = "esp_wifi";
 
-#define FW_VERSION          "0.3"
+#define FW_VERSION          "0.4"
 
 #if CONFIG_BRIDGE_TRANSPORT_USB
 /* The driver writes a frame into its ring buffer completely or not at all.
@@ -67,6 +67,11 @@ static const char *TAG = "esp_wifi";
 #define SCAN_MAX_APS        32
 #define RECONNECT_MIN_MS    1000
 #define RECONNECT_MAX_MS    15000
+/* failed connection attempts before trying another transmit power */
+#define TX_POWER_ATTEMPTS   2
+
+/* the BOOT event is repeated until the host says something */
+#define BOOT_REPEAT_US      (2000 * 1000LL)
 
 #define LED_BLINK_PERIOD_US (250 * 1000)
 
@@ -101,6 +106,13 @@ static uint8_t       s_scan_tag;
 static volatile uint8_t s_last_reason = 0;  /* last disconnect reason */
 static int           s_reconnect_ms = RECONNECT_MIN_MS;
 static esp_timer_handle_t s_reconnect_timer;
+static bool          s_host_seen;       /* a valid frame has been received */
+static int64_t       s_boot_next;       /* time of the next BOOT event */
+#if CONFIG_BRIDGE_WIFI_TX_POWER_AUTO
+static volatile bool s_power_auto = true;   /* until the host sets a power */
+static int           s_power_attempts;      /* failed ones at this power */
+static int           s_power_idx;
+#endif
 #if CONFIG_BRIDGE_LED_GPIO >= 0
 static esp_timer_handle_t s_led_timer;
 #endif
@@ -402,6 +414,22 @@ static void reconnect_timer_cb(void *arg)
     }
 }
 
+/* Many ESP32-C3 Super Mini boards don't connect at full power, others don't
+ * reach the AP at 8.5 dBm. So try some levels unless the host has set one. */
+static void tx_power_next(void)
+{
+#if CONFIG_BRIDGE_WIFI_TX_POWER_AUTO
+    static const uint8_t power[] = { CONFIG_BRIDGE_WIFI_TX_POWER, 52, 68 };
+
+    if (!s_power_auto || ++s_power_attempts < TX_POWER_ATTEMPTS) {
+        return;
+    }
+    s_power_attempts = 0;
+    s_power_idx = (s_power_idx + 1) % (int)sizeof(power);
+    esp_wifi_set_max_tx_power((int8_t)power[s_power_idx]);
+#endif
+}
+
 static void schedule_reconnect(void)
 {
     if (esp_timer_is_active(s_reconnect_timer)) {
@@ -475,6 +503,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         ESP_LOGI(TAG, "connected to %.*s, channel %d", ev->ssid_len, ev->ssid, ev->channel);
         esp_wifi_internal_reg_rxcb(WIFI_IF_STA, wifi_rx_cb);
         s_reconnect_ms = RECONNECT_MIN_MS;
+#if CONFIG_BRIDGE_WIFI_TX_POWER_AUTO
+        s_power_attempts = 0;   /* this level works, keep it */
+#endif
         set_state(STATE_CONNECTED);
 
         uint8_t buf[6 + 1 + 1 + 32];
@@ -494,6 +525,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         if (s_state == STATE_CONNECTED) {
             uint8_t reason = ev->reason;
             send_evt(EVT_LINK_DOWN, &reason, 1);
+        } else if (s_want_connected && ev->reason != WIFI_REASON_ASSOC_LEAVE) {
+            tx_power_next();
         }
         if (s_want_connected) {
             set_state(STATE_CONNECTING);
@@ -695,6 +728,9 @@ static void cmd_set_tx_power(uint8_t tag, const uint8_t *p, size_t len)
         send_rsp(CMD_SET_TX_POWER, tag, ST_ERR_INVALID, NULL, 0);
         return;
     }
+#if CONFIG_BRIDGE_WIFI_TX_POWER_AUTO
+    s_power_auto = false;
+#endif
     esp_err_t err = esp_wifi_set_max_tx_power((int8_t)p[0]);
     send_rsp(CMD_SET_TX_POWER, tag, err == ESP_OK ? ST_OK : ST_ERR_FAIL, NULL, 0);
 }
@@ -743,6 +779,7 @@ static void rx_frame_done(void)
         s_stats.rx_crc_err++;
         return;
     }
+    s_host_seen = true;
 #if !CONFIG_BRIDGE_TRANSPORT_USB
     s_baud_deadline = 0;   /* the host talks at the current rate */
 #endif
@@ -797,6 +834,24 @@ static void slip_rx_byte(uint8_t c)
     s_rx_frame[s_rx_len++] = c;
 }
 
+/* The host may miss the BOOT event, e.g. because it's still enumerating the
+ * USB device, and some hosts give up after a few unanswered commands until
+ * they see one. So repeat it until the first valid frame arrives. It's sent
+ * by the receiving task, so it never follows a response. */
+static void boot_poll(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_host_seen || now < s_boot_next) {
+        return;
+    }
+    s_boot_next = now + BOOT_REPEAT_US;
+
+    uint8_t boot[7];
+    boot[0] = PROTO_VERSION;
+    esp_wifi_get_mac(WIFI_IF_STA, boot + 1);
+    send_evt(EVT_BOOT, boot, sizeof(boot));
+}
+
 #if CONFIG_BRIDGE_TRANSPORT_USB
 
 static void link_rx_task(void *arg)
@@ -804,7 +859,9 @@ static void link_rx_task(void *arg)
     static uint8_t buf[2048];
 
     for (;;) {
-        int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), portMAX_DELAY);
+        boot_poll();
+        int n = usb_serial_jtag_read_bytes(buf, sizeof(buf),
+                                           s_host_seen ? portMAX_DELAY : pdMS_TO_TICKS(250));
         for (int i = 0; i < n; i++) {
             slip_rx_byte(buf[i]);
         }
@@ -828,6 +885,7 @@ static void link_rx_task(void *arg)
     uart_event_t ev;
 
     for (;;) {
+        boot_poll();
         if (s_baud_deadline && esp_timer_get_time() > s_baud_deadline) {
             s_baud_deadline = 0;   /* new rate never confirmed */
             queue_baud(CONFIG_BRIDGE_UART_BAUDRATE);
@@ -934,11 +992,7 @@ void app_main(void)
     esp_wifi_set_ps(WIFI_PS_NONE);
     esp_wifi_set_max_tx_power(CONFIG_BRIDGE_WIFI_TX_POWER);
 
-    /* start accepting host commands only once WiFi is up */
+    /* start accepting host commands only once WiFi is up. The task also
+     * announces the start to the host */
     xTaskCreate(link_rx_task, "link_rx", 4096, NULL, 14, NULL);
-
-    uint8_t boot[7];
-    boot[0] = PROTO_VERSION;
-    esp_wifi_get_mac(WIFI_IF_STA, boot + 1);
-    send_evt(EVT_BOOT, boot, sizeof(boot));
 }
