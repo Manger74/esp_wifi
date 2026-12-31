@@ -1,0 +1,3 @@
+# ESP32-S3 Super Mini: like sdkconfig.defaults.esp32s3, with its WS2812 LED
+CONFIG_BRIDGE_LED_GPIO=48
+CONFIG_BRIDGE_LED_WS2812=y

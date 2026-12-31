@@ -29,11 +29,12 @@ menu "esp_wifi Bridge Configuration"
 
     config BRIDGE_WIFI_TX_POWER_AUTO
         bool "Try other transmit powers if connecting fails"
-        default y if IDF_TARGET_ESP32C3
+        default y if IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32S3
         default n
         help
-            Switch between the power set above, 13 and 17 dBm after every
-            two failed connection attempts and keep the one that works. This
+            Switch between the power set above, 13 and 17 dBm (8.5 and 13 dBm
+            if it's set to more than 17 dBm) after every two failed
+            connection attempts and keep the one that works. This
             stops once the host sets a power itself (SET_TX_POWER).
 
     config BRIDGE_UART_PORT_NUM
@@ -98,9 +99,16 @@ menu "esp_wifi Bridge Configuration"
         default 10
         range -1 48
 
+    config BRIDGE_LED_WS2812
+        bool "Status LED is a WS2812 RGB LED"
+        default n
+        depends on BRIDGE_LED_GPIO >= 0 && SOC_RMT_SUPPORTED
+        help
+            It blinks blue while connecting and is green once connected.
+
     config BRIDGE_LED_ACTIVE_LOW
         bool "Status LED is active low"
         default y
-        depends on BRIDGE_LED_GPIO >= 0
+        depends on BRIDGE_LED_GPIO >= 0 && !BRIDGE_LED_WS2812
 
 endmenu

@@ -29,6 +29,9 @@
 #include "driver/uart.h"
 #endif
 #include "driver/gpio.h"
+#if CONFIG_BRIDGE_LED_WS2812
+#include "driver/rmt_tx.h"
+#endif
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "proto.h"
@@ -119,8 +122,58 @@ static esp_timer_handle_t s_led_timer;
 
 /* ------------------------------------------------------------------------ */
 /* status LED: off = idle, blinking = connecting, on = connected             */
+/* a WS2812 blinks blue and lights up green                                  */
 
-#if CONFIG_BRIDGE_LED_GPIO >= 0
+#if CONFIG_BRIDGE_LED_WS2812
+
+#define WS2812_HZ           10000000    /* 0.1us per tick */
+#define WS2812_LEVEL        16          /* of 255, it's bright enough */
+
+enum { LED_OFF, LED_GREEN, LED_BLUE, LED_COLORS };
+
+static rmt_channel_handle_t s_led_chan;
+static rmt_encoder_handle_t s_led_enc;
+/* 24 bits in the order green, red, blue and the reset pulse */
+static rmt_symbol_word_t s_led_sym[LED_COLORS][25];
+
+static void led_write(bool on)
+{
+    const rmt_transmit_config_t cfg = { .flags.queue_nonblocking = true };
+    int color = !on ? LED_OFF : s_state == STATE_CONNECTED ? LED_GREEN : LED_BLUE;
+    rmt_transmit(s_led_chan, s_led_enc, s_led_sym[color], sizeof(s_led_sym[color]), &cfg);
+}
+
+static void led_hw_init(void)
+{
+    static const uint32_t grb[LED_COLORS] = { 0, WS2812_LEVEL << 16, WS2812_LEVEL };
+    for (int c = 0; c < LED_COLORS; c++) {
+        for (int i = 0; i < 24; i++) {
+            bool one = grb[c] & (1u << (23 - i));
+            s_led_sym[c][i] = (rmt_symbol_word_t) {
+                .level0 = 1, .duration0 = one ? 8 : 3,
+                .level1 = 0, .duration1 = one ? 4 : 9,
+            };
+        }
+        s_led_sym[c][24] = (rmt_symbol_word_t) {
+            .level0 = 0, .duration0 = 1500, .level1 = 0, .duration1 = 1500,
+        };
+    }
+
+    const rmt_tx_channel_config_t chan = {
+        .gpio_num = CONFIG_BRIDGE_LED_GPIO,
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = WS2812_HZ,
+        .mem_block_symbols = 48,
+        .trans_queue_depth = 4,
+    };
+    const rmt_copy_encoder_config_t enc = {};
+    ESP_ERROR_CHECK(rmt_new_tx_channel(&chan, &s_led_chan));
+    ESP_ERROR_CHECK(rmt_new_copy_encoder(&enc, &s_led_enc));
+    ESP_ERROR_CHECK(rmt_enable(s_led_chan));
+}
+
+#elif CONFIG_BRIDGE_LED_GPIO >= 0
+
 static void led_write(bool on)
 {
 #if CONFIG_BRIDGE_LED_ACTIVE_LOW
@@ -130,6 +183,18 @@ static void led_write(bool on)
 #endif
 }
 
+static void led_hw_init(void)
+{
+    gpio_config_t io_conf = {
+        .pin_bit_mask = 1ULL << CONFIG_BRIDGE_LED_GPIO,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    ESP_ERROR_CHECK(gpio_config(&io_conf));
+}
+
+#endif
+
+#if CONFIG_BRIDGE_LED_GPIO >= 0
 static void led_timer_cb(void *arg)
 {
     static bool on = false;
@@ -157,11 +222,7 @@ static void led_update(void)
 static void led_init(void)
 {
 #if CONFIG_BRIDGE_LED_GPIO >= 0
-    gpio_config_t io_conf = {
-        .pin_bit_mask = 1ULL << CONFIG_BRIDGE_LED_GPIO,
-        .mode = GPIO_MODE_OUTPUT,
-    };
-    ESP_ERROR_CHECK(gpio_config(&io_conf));
+    led_hw_init();
     led_write(false);
 
     const esp_timer_create_args_t args = {
@@ -419,7 +480,11 @@ static void reconnect_timer_cb(void *arg)
 static void tx_power_next(void)
 {
 #if CONFIG_BRIDGE_WIFI_TX_POWER_AUTO
+#if CONFIG_BRIDGE_WIFI_TX_POWER > 68
+    static const uint8_t power[] = { CONFIG_BRIDGE_WIFI_TX_POWER, 34, 52 };
+#else
     static const uint8_t power[] = { CONFIG_BRIDGE_WIFI_TX_POWER, 52, 68 };
+#endif
 
     if (!s_power_auto || ++s_power_attempts < TX_POWER_ATTEMPTS) {
         return;

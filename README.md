@@ -47,6 +47,13 @@ idf.py -B build-c3 -D SDKCONFIG=build-c3/sdkconfig -D IDF_TARGET=esp32c3 build
 idf.py -B build-s3 -D SDKCONFIG=build-s3/sdkconfig -D IDF_TARGET=esp32s3 build
 ```
 
+The ESP32-S3 Super Mini has a WS2812 status LED on GPIO48. It blinks blue
+while connecting and is green once connected:
+
+```
+idf.py -B build-s3-supermini -D SDKCONFIG=build-s3-supermini/sdkconfig -D IDF_TARGET=esp32s3 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.s3_supermini" build
+```
+
 The FPGA Companion supports this device as it is, no changes are needed
 there. On RP2040 and RP2350 its USB host moves one 64 byte packet per
 millisecond, so the throughput is limited to 64 KB/s in each direction.
@@ -63,9 +70,10 @@ To flash, hold BOOT while plugging the board in, then e.g.
 | Baudrate                     | 921600   | this limits the throughput         |
 | RTS/CTS flow control         | off      | recommended at high baudrates      |
 | Status LED GPIO              | 10       | -1 disables, active low by default. ESP32-C3: 8, ESP32-S3: -1 |
+| Status LED is a WS2812       | off      | RGB LED, e.g. of the ESP32-S3 Super Mini |
 | Link to the host             | UART     | USB on ESP32-C3 and ESP32-S3       |
 | Maximum WiFi transmit power  | 80       | 0.25 dBm units. ESP32-C3: 34, as many Super Mini boards don't connect at full power |
-| Try other transmit powers    | off      | on ESP32-C3: after every two failed attempts switch between the power above, 13 and 17 dBm. Stops once the host uses `SET_TX_POWER` |
+| Try other transmit powers    | off      | on ESP32-C3 and ESP32-S3: after every two failed attempts switch between the power above, 13 and 17 dBm (8.5 and 13 dBm if it is above 17 dBm). Stops once the host uses `SET_TX_POWER` |
 
 The default UART0 is also the boot ROM/console UART. Logging is disabled in
 `sdkconfig.defaults`. The boot ROM banner still appears at reset, but the
