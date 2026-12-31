@@ -25,6 +25,13 @@ Ethernet-capable IP stack instead of a PPP client.
 
 Requires ESP-IDF >= 5.2. The firmware was tested to build with v5.4.1.
 
+| Dongle | Chip | Link | Build |
+|--------|------|------|-------|
+| ESP32-KEY and other ESP32 boards | ESP32 | USB-serial chip, 921600 baud | `idf.py build`, see below |
+| ESP32-C3 Super Mini | ESP32-C3 | native USB | `build-c3` |
+| LILYGO T-Dongle-S3 | ESP32-S3 | native USB | `build-s3` |
+| ESP32-S3 Super Mini | ESP32-S3 | native USB | `build-s3-supermini` |
+
 ```
 . $HOME/esp-idf/export.sh
 idf.py set-target esp32
